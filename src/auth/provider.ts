@@ -170,7 +170,7 @@ export class EstevaoOAuthProvider implements OAuthServerProvider {
       }
       await this.config.store.saveIdentityTier(identity.id, tier);
       // Only plan accounts spend a key slot of their own; everyone else uses the server's key.
-      if (usesOwnKey(tier)) await this.ensureApiKey(identity.id, identity.apiKeyCiphertext, idToken);
+      if (usesOwnKey(tier)) await this.ensureOwnKeyOrShare(identity, idToken);
       console.error(`[tier] consent tier=${tier}`);
     } else {
       await this.ensureApiKey(identity.id, identity.apiKeyCiphertext, idToken);
@@ -379,6 +379,23 @@ export class EstevaoOAuthProvider implements OAuthServerProvider {
       await this.config.store.saveIdentityTier(identityId, tier);
     } catch (err) {
       console.error(`[tier] lookup failed at refresh: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  /**
+   * A plan account normally gets a key of its own. When the API will not mint one (every
+   * key slot taken, say), the account still connects: with no key stored, it is served
+   * through the server's key with every tool, until a later sign-in finds a free slot.
+   * Refusing the connection over a key slot is what tiers are meant to end.
+   */
+  private async ensureOwnKeyOrShare(identity: Identity, idToken: string): Promise<void> {
+    try {
+      await this.ensureApiKey(identity.id, identity.apiKeyCiphertext, idToken);
+    } catch (err) {
+      if (!(err instanceof KeyProvisioningError) || err.code === "unauthorized") throw err;
+      console.error(`[tier] own key unavailable (${err.code}); serving through the server's key`);
+      // A stored key that failed the check is dead; leaving it would route calls to it.
+      if (identity.apiKeyCiphertext) await this.config.store.saveIdentityKey(identity.id, undefined);
     }
   }
 

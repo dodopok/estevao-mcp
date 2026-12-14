@@ -572,6 +572,9 @@ describe("OAuth hardening", () => {
       const page = await (await fetch(consentUrl)).text();
       expect(page).toContain("Test MCP Client");
       expect(page).toContain("Entrar com Google");
+      // A wrong account can be swapped without leaving the page.
+      expect(page).toContain("Usar outra conta");
+      expect(page).toContain('prompt: "select_account"');
     } finally {
       server.close();
     }
@@ -917,6 +920,23 @@ describe("tiers", () => {
         expect(call.apiKey).toBe(MINTED_KEY);
         expect(call.trustedServer).toBeUndefined();
       }
+      await client.close();
+    } finally {
+      server.close();
+    }
+  });
+
+  it("still connects a plan account whose key slots are all taken", async () => {
+    const { origin, server, up } = await startWithTiers("plan");
+    up.keyLimitReached = true;
+    try {
+      const { client } = await connectWithTokens(origin);
+      const office = await client.callTool({ name: "get_daily_office", arguments: { office: "morning" } });
+      expect(text(office)).not.toContain("faz parte do Ordo+");
+      await client.callTool({ name: "get_liturgical_day", arguments: { date: "2026-07-14" } });
+      const calendarCalls = up.calls.filter((call) => call.url.startsWith("/api/v1/calendar"));
+      expect(calendarCalls.length).toBeGreaterThan(0);
+      for (const call of calendarCalls) expect(call.apiKey).toBe(SERVICE_KEY);
       await client.close();
     } finally {
       server.close();

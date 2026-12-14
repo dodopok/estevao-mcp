@@ -66,6 +66,7 @@ export function renderConsentPage(options: {
         <p class="signed-in">Conectado como <strong id="who"></strong>.</p>
         <button id="allow" class="primary" type="button">Permitir acesso</button>
         <button id="deny" class="ghost" type="button">Cancelar</button>
+        <button id="switch" class="ghost" type="button">Usar outra conta</button>
       </section>
 
       <section id="free-notice" hidden>
@@ -88,7 +89,7 @@ export function renderConsentPage(options: {
         initializeAuth, browserPopupRedirectResolver,
         indexedDBLocalPersistence, browserLocalPersistence, browserSessionPersistence,
         GoogleAuthProvider, signInWithRedirect, getRedirectResult,
-        signInWithEmailAndPassword, createUserWithEmailAndPassword
+        signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut
       } from "https://www.gstatic.com/firebasejs/${FIREBASE_SDK_VERSION}/firebase-auth.js";
 
       const REQUEST_ID = ${JSON.stringify(requestId)};
@@ -186,7 +187,10 @@ export function renderConsentPage(options: {
         report("redirect-start");
         try {
           session.set("estevao_pending", "1");
-          await signInWithRedirect(auth, new GoogleAuthProvider());
+          // Always show Google's account chooser, so a wrong account can be swapped.
+          const provider = new GoogleAuthProvider();
+          provider.setCustomParameters({ prompt: "select_account" });
+          await signInWithRedirect(auth, provider);
         } catch (err) {
           el("google").disabled = false;
           session.remove("estevao_pending");
@@ -244,6 +248,21 @@ export function renderConsentPage(options: {
           report("approve-error", { message: String(err.message).slice(0, 200) });
           fail(err.message);
         }
+      });
+
+      el("switch").addEventListener("click", async () => {
+        try {
+          await signOut(auth);
+        } catch {
+          /* signing out locally never blocks choosing another account */
+        }
+        idToken = null;
+        el("approve").hidden = true;
+        el("error").hidden = true;
+        el("signin").hidden = false;
+        el("google").disabled = false;
+        el("allow").disabled = false;
+        report("switch-account");
       });
 
       el("deny").addEventListener("click", async () => {
