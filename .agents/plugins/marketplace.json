@@ -8,7 +8,7 @@
       "name": "estevao",
       "source": {
         "source": "local",
-        "path": "./plugins/estevao"
+        "path": "./plugins/estevao-codex"
       },
       "policy": {
         "installation": "AVAILABLE",

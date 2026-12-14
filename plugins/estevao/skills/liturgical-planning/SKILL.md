@@ -75,43 +75,35 @@ all-day event.
 - **One `VEVENT` per date**, with:
   - `UID`: the same date and title must always give the same UID, so importing the file again
     updates the events instead of duplicating them. For example, the date plus a short slug of
-    the title, `@estevao.caminhoanglicano.com.br`.
+    the title, followed by the fixed suffix `-estevao`.
   - `DTSTAMP`: the current UTC time, as `YYYYMMDDTHHMMSSZ`.
   - `DTSTART;VALUE=DATE:YYYYMMDD`, and `DTEND;VALUE=DATE` set to the **next** day. All-day
     events end on the day after.
   - `SUMMARY`, an optional `DESCRIPTION`, and `TRANSP:TRANSPARENT`, so the day does not show as
     busy.
-- **Text escaping** in `SUMMARY`, `DESCRIPTION` and `X-WR-CALNAME`: write a backslash as `\\`,
-  `;` as `\;`, `,` as `\,`, and a line break as `\n`. Verse references are full of commas, so
-  this matters.
-- **Line endings** are CRLF (`\r\n`), including after the last line.
+- **Text escaping** in `SUMMARY`, `DESCRIPTION` and `X-WR-CALNAME`: put a backslash before
+  every backslash, semicolon and comma in the text, and write each line break inside the text as
+  a backslash followed by the letter n. Verse references are full of commas, so this matters.
+- **Line endings**: every line ends with a carriage return followed by a line feed, including
+  the last line.
 - **Line folding**: a line longer than 75 bytes (bytes, not characters, since accented letters
   take two) continues on the next line, which starts with a single space. Never split inside a
   multi-byte character.
 
-If you can run code here, generate the file with a short program that applies these rules, then
-check that it has no bare line feeds and no line over 75 bytes. Otherwise write it by hand.
+Before handing the file over, check that every line ends the same way and that no line is
+longer than 75 bytes.
 
-A two-event file looks like this (`DESCRIPTION` folded once):
+A one-event file has these lines, in this order:
 
-```text
-BEGIN:VCALENDAR
-VERSION:2.0
-PRODID:-//Estevao//Liturgical planning//EN
-CALSCALE:GREGORIAN
-X-WR-CALNAME:Advento 2026
-BEGIN:VEVENT
-UID:2026-12-06-2-domingo-do-advento@estevao.caminhoanglicano.com.br
-DTSTAMP:20261124T190000Z
-DTSTART;VALUE=DATE:20261206
-DTEND;VALUE=DATE:20261207
-SUMMARY:2º Domingo do Advento (violeta)
-DESCRIPTION:Cor: violeta\nCelebração: Nicolau\n1ª leitura: Isaías 40:1-
- 11\nSalmo: Salmo 85:1-2\, 8-13\nEvangelho: Marcos 1:1-8
-TRANSP:TRANSPARENT
-END:VEVENT
-END:VCALENDAR
-```
+1. `BEGIN:VCALENDAR`, `VERSION:2.0`, `PRODID:-//Estevao//Liturgical planning//EN`,
+   `CALSCALE:GREGORIAN` and `X-WR-CALNAME:Advento 2026`.
+2. `BEGIN:VEVENT`.
+3. `UID:2026-12-06-2-domingo-do-advento-estevao`.
+4. `DTSTAMP:20261124T190000Z`, `DTSTART;VALUE=DATE:20261206` and `DTEND;VALUE=DATE:20261207`.
+5. `SUMMARY:2º Domingo do Advento (violeta)`.
+6. `DESCRIPTION:` with the colour, the celebration and the readings, each on its own escaped
+   line, and the comma in "Salmo 85:1-2, 8-13" escaped. Fold it when it passes 75 bytes.
+7. `TRANSP:TRANSPARENT`, then `END:VEVENT` and `END:VCALENDAR`.
 
 Give the person the file and tell them how to import it: in Google Calendar, Settings → Import;
 in Apple Calendar, File → Import; in Outlook, open the file.

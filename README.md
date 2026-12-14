@@ -252,16 +252,20 @@ DNS-rebinding protection).
 
 ## Plugin para Codex, Claude e outros clientes
 
-O repositório inclui um pacote universal em [`plugins/estevao`](plugins/estevao), com manifests
-para Codex e Claude Code e uma configuração MCP compartilhada. O pacote aponta para o servidor
-hospedado, então a conexão usa OAuth e não exige copiar uma API key.
+O repositório inclui dois pacotes que apontam para o servidor hospedado, então a conexão usa OAuth
+e não exige copiar uma API key:
+- [`plugins/estevao`](plugins/estevao): o plugin do Claude, que é o pacote enviado ao diretório de
+  plugins do Claude. Ele não pode trazer comandos de instalação, endereços fora do README e dos
+  campos de link, nem nomes de arquivos de configuração. `node scripts/check-plugin.mjs` confere
+  isso, e o CI roda a mesma checagem.
+- [`plugins/estevao-codex`](plugins/estevao-codex): o pacote do Codex, com o manifesto do Codex e
+  a skill `estevao-api` para desenvolvedores.
 
-O plugin do Claude traz cinco skills, descritas no [README do plugin](plugins/estevao/README.md):
+O plugin do Claude traz quatro skills, descritas no [README do plugin](plugins/estevao/README.md):
 - liturgia anglicana;
 - planejamento com exportação para CSV e `.ics`;
 - folheto do culto;
-- rezar o Ofício;
-- integração com a API para desenvolvedores.
+- rezar o Ofício.
 
 Para Claude Code:
 

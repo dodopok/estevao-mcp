@@ -88,6 +88,6 @@ differ per book: call `get_prayer_book_preferences` for that book before passing
   person and suggest trying again later; do not retry in a loop.
 - **Sign-in or key errors**: the connection signs in with the person's account on the Estevão
   developer portal. If sign-in reports that the key limit was reached, the person can revoke an
-  unused key at https://estevao.caminhoanglicano.com.br/dashboard/keys and connect again.
+  unused key on the keys page of the Estevão portal and connect again.
 - **Office not available**: not every book has every office. Check `list_prayer_books` for the
   offices of that book.
