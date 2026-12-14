@@ -156,6 +156,30 @@ The mode is chosen by environment, and resolved per request in this order:
 Setting only some of these is a configuration error and the server refuses to start, rather
 than silently falling back to key-only mode. The Postgres schema is created on boot.
 
+### Tiers (free, Ordo+, plan)
+
+With these set, any account can connect, not only accounts with an API plan. At sign-in, and
+again on every token refresh, the server asks the Estevão API (`POST /api/v1/mcp/access`)
+which tier the account gets, in this order: an API plan, then the founder grant, then an
+Ordo+ subscription with the same verified e-mail, then free.
+
+| Tier | What it gets | Limits | Upstream key |
+|---|---|---|---|
+| Free | Calendar, readings by reference, celebrations, explanations of the day. No liturgical text (collects, offices) | 50 calls a day, 10 a minute | The server's own |
+| Ordo+ | Every tool, the full Daily Office included | 500 calls a day, 60 a minute | The server's own |
+| Plan / founder | Every tool | The plan's own limits | The account's own, as before |
+
+Free and Ordo+ accounts are metered here, per account, and do not take a key slot.
+
+| Variable | Required | Purpose |
+|---|---|---|
+| `MCP_SERVER_KEY` | for tiers | Secret the API expects on `POST /api/v1/mcp/access` (the API's `MCP_SERVER_KEY`) |
+| `ESTEVAO_MCP_SERVICE_KEY` | for tiers | This server's own API key, used for free and Ordo+ accounts |
+| `ESTEVAO_TRUSTED_SERVER_KEY` | recommended | The API's `TRUSTED_SERVER_KEY`. Without it, every free and Ordo+ account shares one key's limits |
+
+Tiers turn on only when both of the first two are set. With one or neither, every account
+still needs an API plan, as before, and the log says which variable is missing.
+
 #### Same-origin sign-in (required on mobile and Safari)
 
 By default the Firebase Web SDK runs its sign-in helper on `<project>.firebaseapp.com`, a

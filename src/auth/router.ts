@@ -16,6 +16,8 @@ export interface AuthRouterOptions {
   firebaseHelperHost?: string;
   portalUrl: string;
   docsUrl?: string;
+  /** Free, Ordo+ and plan tiers are on (changes the consent screen's wording). */
+  tiers?: boolean;
   /** Test seam for the sign-in helper proxy. */
   fetchFn?: typeof fetch;
 }
@@ -108,6 +110,7 @@ export function createAuthRouter(options: AuthRouterOptions): Router {
           context,
           firebase: options.firebase,
           portalUrl: options.portalUrl,
+          tiers: options.tiers,
         }),
       );
   });
@@ -121,9 +124,9 @@ export function createAuthRouter(options: AuthRouterOptions): Router {
       return;
     }
     try {
-      const { redirectTo } = await provider.completeAuthorization(requestId, idToken);
-      console.error(`[consent] approved request=${truncate(requestId, 40)}`);
-      res.json({ redirect_to: redirectTo });
+      const { redirectTo, tier } = await provider.completeAuthorization(requestId, idToken);
+      console.error(`[consent] approved request=${truncate(requestId, 40)} tier=${tier ?? "none"}`);
+      res.json({ redirect_to: redirectTo, ...(tier ? { tier } : {}) });
     } catch (err) {
       console.error(
         `[consent] approve failed request=${truncate(requestId, 40)} error=${err instanceof Error ? err.message : String(err)}`,

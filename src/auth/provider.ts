@@ -22,7 +22,9 @@ import { EstevaoClientsStore } from "./clients.js";
 import { decryptSecret, encryptSecret, randomId, randomToken, tokenHash } from "./crypto.js";
 import { createApiKey, isKeyUsable, KeyProvisioningError } from "./estevaoKeys.js";
 import type { IdentityVerifier } from "./firebase.js";
-import type { OAuthStore } from "./store.js";
+import type { Identity, OAuthStore } from "./store.js";
+import { lookupTier } from "./accessTier.js";
+import { usesOwnKey, type Tier } from "../access/tiers.js";
 
 export const LITURGY_SCOPE = "liturgy:read";
 
@@ -43,6 +45,28 @@ export interface AuthServerConfig {
   pendingAuthorizationTtlSeconds?: number;
   /** Test seam for upstream Estevão API calls. */
   fetchFn?: typeof fetch;
+  /**
+   * Tiers (free, Ordo+, plan). When set, the API decides each account's tier and only
+   * plan accounts get a key of their own; the rest are served with `serviceKey`.
+   * Unset, every account needs a plan, as before tiers existed.
+   */
+  tiers?: {
+    /** Secret for POST /api/v1/mcp/access (MCP_SERVER_KEY). */
+    serverKey: string;
+    /** The server's own first-party API key, for free and Ordo+ accounts. */
+    serviceKey: string;
+  };
+}
+
+/** What an access token resolves to on every MCP request. */
+export interface TokenAccount {
+  identityId: string;
+  key: string;
+  /** True when `key` is the server's own key, shared by every free and Ordo+ account. */
+  sharedKey: boolean;
+  prayerBook?: string;
+  /** Undefined when tiers are off: the account is served with its own key, unmetered. */
+  tier?: Tier;
 }
 
 export interface ConsentContext {
@@ -122,7 +146,7 @@ export class EstevaoOAuthProvider implements OAuthServerProvider {
   async completeAuthorization(
     requestId: string,
     idToken: string,
-  ): Promise<{ redirectTo: string }> {
+  ): Promise<{ redirectTo: string; tier?: Tier }> {
     const pending = await this.config.store.getPendingAuthorization(requestId);
     if (!pending) {
       throw new InvalidGrantError("This authorization request expired. Start the connection again.");
@@ -132,10 +156,25 @@ export class EstevaoOAuthProvider implements OAuthServerProvider {
     const identity = await this.config.store.upsertIdentity({
       providerUid: verified.providerUid,
       email: verified.email,
+      emailVerified: verified.emailVerified,
       name: verified.name,
     });
 
-    await this.ensureApiKey(identity.id, identity.apiKeyCiphertext, idToken);
+    let tier: Tier | undefined;
+    if (this.config.tiers) {
+      try {
+        tier = await this.lookupTier(identity);
+      } catch (err) {
+        console.error(`[tier] lookup failed at consent: ${err instanceof Error ? err.message : String(err)}`);
+        throw new ServerError("Não foi possível verificar o seu plano agora. Tente de novo em instantes.");
+      }
+      await this.config.store.saveIdentityTier(identity.id, tier);
+      // Only plan accounts spend a key slot of their own; everyone else uses the server's key.
+      if (usesOwnKey(tier)) await this.ensureApiKey(identity.id, identity.apiKeyCiphertext, idToken);
+      console.error(`[tier] consent tier=${tier}`);
+    } else {
+      await this.ensureApiKey(identity.id, identity.apiKeyCiphertext, idToken);
+    }
 
     const code = randomToken("emcp_ac");
     await this.config.store.createAuthorizationCode({
@@ -153,7 +192,7 @@ export class EstevaoOAuthProvider implements OAuthServerProvider {
     const redirect = new URL(pending.redirectUri);
     redirect.searchParams.set("code", code);
     if (pending.state) redirect.searchParams.set("state", pending.state);
-    return { redirectTo: redirect.href };
+    return { redirectTo: redirect.href, tier };
   }
 
   /** The user declined on the consent screen. */
@@ -234,6 +273,8 @@ export class EstevaoOAuthProvider implements OAuthServerProvider {
 
     // Rotation: a refresh token is single-use (OAuth 2.1 for public clients).
     await this.config.store.revokeToken(hash);
+    // A subscription can start or lapse at any time; the refresh is where it shows.
+    await this.refreshTier(stored.identityId);
     return this.issueTokens(stored.clientId, stored.identityId, requested, stored.resource);
   }
 
@@ -272,23 +313,29 @@ export class EstevaoOAuthProvider implements OAuthServerProvider {
     return (await this.accountForToken(authInfo)).key;
   }
 
-  /** The upstream key and the saved prayer book for a token's account, in one read. */
-  async accountForToken(authInfo: AuthInfo): Promise<{ identityId: string; key: string; prayerBook?: string }> {
+  /** The upstream key, tier and saved prayer book for a token's account, in one read. */
+  async accountForToken(authInfo: AuthInfo): Promise<TokenAccount> {
     const identityId = authInfo.extra?.identityId;
     if (typeof identityId !== "string") {
       throw new InvalidTokenError("Token is not bound to an identity.");
     }
     const identity = await this.config.store.getIdentity(identityId);
-    if (!identity?.apiKeyCiphertext) {
-      throw new InvalidTokenError("No Estevão API key is linked to this account. Reconnect.");
+    if (!identity) throw new InvalidTokenError("This account no longer exists. Reconnect.");
+
+    const tiers = this.config.tiers;
+    if (!tiers) {
+      return { identityId, key: this.ownKey(identity), sharedKey: false, prayerBook: identity.prayerBook };
     }
-    let key: string;
-    try {
-      key = decryptSecret(identity.apiKeyCiphertext, this.config.encryptionKey);
-    } catch {
-      throw new ServerError("Could not read the stored Estevão API key.");
+
+    // Accounts connected before tiers existed all had a key of their own, and a plan.
+    const tier = identity.tier ?? (identity.apiKeyCiphertext ? "plan" : "free");
+    if (usesOwnKey(tier) && identity.apiKeyCiphertext) {
+      return { identityId, key: this.ownKey(identity), sharedKey: false, prayerBook: identity.prayerBook, tier };
     }
-    return { identityId, key, prayerBook: identity.prayerBook };
+    // A plan that started after the last sign-in has no key here yet: minting one needs a
+    // sign-in. Until the next one, the account gets everything through the server's key.
+    const servedTier: Tier = usesOwnKey(tier) ? "ordo_plus" : tier;
+    return { identityId, key: tiers.serviceKey, sharedKey: true, prayerBook: identity.prayerBook, tier: servedTier };
   }
 
   async saveAccountPrayerBook(identityId: string, prayerBook: string | undefined): Promise<void> {
@@ -301,6 +348,38 @@ export class EstevaoOAuthProvider implements OAuthServerProvider {
     if (typeof identityId !== "string") return;
     await this.config.store.saveIdentityKey(identityId, undefined);
     await this.config.store.revokeIdentityTokens(identityId);
+  }
+
+  private ownKey(identity: Identity): string {
+    if (!identity.apiKeyCiphertext) {
+      throw new InvalidTokenError("No Estevão API key is linked to this account. Reconnect.");
+    }
+    try {
+      return decryptSecret(identity.apiKeyCiphertext, this.config.encryptionKey);
+    } catch {
+      throw new ServerError("Could not read the stored Estevão API key.");
+    }
+  }
+
+  private lookupTier(identity: Identity): Promise<Tier> {
+    return lookupTier(
+      { baseUrl: this.config.apiBaseUrl, serverKey: this.config.tiers!.serverKey, fetchFn: this.fetchFn },
+      { providerUid: identity.providerUid, email: identity.email, emailVerified: identity.emailVerified },
+    );
+  }
+
+  /** Best effort: when the API cannot be reached, the account keeps the tier it had. */
+  private async refreshTier(identityId: string): Promise<void> {
+    if (!this.config.tiers) return;
+    const identity = await this.config.store.getIdentity(identityId);
+    if (!identity) return;
+    try {
+      const tier = await this.lookupTier(identity);
+      if (tier !== identity.tier) console.error(`[tier] refresh changed tier from=${identity.tier ?? "none"} to=${tier}`);
+      await this.config.store.saveIdentityTier(identityId, tier);
+    } catch (err) {
+      console.error(`[tier] lookup failed at refresh: ${err instanceof Error ? err.message : String(err)}`);
+    }
   }
 
   private async ensureApiKey(
