@@ -1,6 +1,7 @@
 import pg from "pg";
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { randomId } from "./crypto.js";
+import { isTier, type Tier } from "../access/tiers.js";
 import {
   SCHEMA_SQL,
   type AuthorizationCode,
@@ -19,6 +20,9 @@ type IdentityRow = {
   api_key_id: string | null;
   api_key_preview: string | null;
   prayer_book: string | null;
+  email_verified: boolean | null;
+  tier: string | null;
+  tier_checked_at: Date | null;
 };
 
 export class PostgresOAuthStore implements OAuthStore {
@@ -201,14 +205,24 @@ export class PostgresOAuthStore implements OAuthStore {
 
   async upsertIdentity(identity: Omit<Identity, "id"> & { id?: string }): Promise<Identity> {
     const { rows } = await this.pool.query<IdentityRow>(
-      `insert into oauth_identities (id, provider_uid, email, name)
-       values ($1, $2, $3, $4)
+      `insert into oauth_identities (id, provider_uid, email, name, email_verified)
+       values ($1, $2, $3, $4, $5)
        on conflict (provider_uid) do update
          set email = coalesce(excluded.email, oauth_identities.email),
              name = coalesce(excluded.name, oauth_identities.name),
+             email_verified = case
+               when excluded.email is null then oauth_identities.email_verified
+               else excluded.email_verified
+             end,
              updated_at = now()
        returning *`,
-      [identity.id ?? randomId(), identity.providerUid, identity.email ?? null, identity.name ?? null],
+      [
+        identity.id ?? randomId(),
+        identity.providerUid,
+        identity.email ?? null,
+        identity.name ?? null,
+        identity.email ? (identity.emailVerified ?? false) : null,
+      ],
     );
     return mapIdentity(rows[0]);
   }
@@ -232,12 +246,30 @@ export class PostgresOAuthStore implements OAuthStore {
     );
   }
 
+  async saveIdentityTier(id: string, tier: Tier): Promise<void> {
+    await this.pool.query(
+      "update oauth_identities set tier = $2, tier_checked_at = now(), updated_at = now() where id = $1",
+      [id, tier],
+    );
+  }
+
+  async incrementUsage(identityId: string, day: string): Promise<number> {
+    const { rows } = await this.pool.query<{ calls: number }>(
+      `insert into mcp_usage (identity_id, day, calls) values ($1, $2, 1)
+       on conflict (identity_id, day) do update set calls = mcp_usage.calls + 1
+       returning calls`,
+      [identityId, day],
+    );
+    return Number(rows[0]?.calls ?? 1);
+  }
+
   async purgeExpired(): Promise<void> {
     await this.pool.query("delete from oauth_pending_authorizations where expires_at < now()");
     await this.pool.query(
       "delete from oauth_authorization_codes where expires_at < now() - interval '1 day'",
     );
     await this.pool.query("delete from oauth_tokens where expires_at < now() - interval '1 day'");
+    await this.pool.query("delete from mcp_usage where day < current_date - 90");
   }
 }
 
@@ -264,5 +296,8 @@ function mapIdentity(row: IdentityRow): Identity {
     apiKeyId: row.api_key_id ?? undefined,
     apiKeyPreview: row.api_key_preview ?? undefined,
     prayerBook: row.prayer_book ?? undefined,
+    emailVerified: row.email_verified ?? undefined,
+    tier: isTier(row.tier) ? row.tier : undefined,
+    tierCheckedAt: row.tier_checked_at ?? undefined,
   };
 }

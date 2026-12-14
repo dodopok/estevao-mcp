@@ -5,6 +5,16 @@ export type QueryParams = Record<string, string | number | boolean | undefined>;
 const MAX_REQUESTS_PER_MINUTE = 55; // API allows 60/min per key — leave headroom
 const REQUEST_TIMEOUT_MS = 15_000;
 
+export interface HttpClientOptions {
+  /**
+   * Client-side pacing, below the API's per-key limit. Off for a key shared by many
+   * accounts, which are metered one by one before they get here.
+   */
+  throttle?: boolean;
+  /** Sent with every request, e.g. the trusted-server header with a shared key. */
+  headers?: Record<string, string>;
+}
+
 export class EstevaoHttpClient {
   private requestTimestamps: number[] = [];
 
@@ -12,6 +22,7 @@ export class EstevaoHttpClient {
     private readonly baseUrl: string,
     private readonly apiKey: string,
     private readonly fetchFn: typeof fetch = fetch,
+    private readonly options: HttpClientOptions = {},
   ) {}
 
   async get<T>(path: string, params: QueryParams = {}): Promise<T> {
@@ -60,12 +71,13 @@ export class EstevaoHttpClient {
   private request(url: URL): Promise<Response> {
     this.requestTimestamps.push(Date.now());
     return this.fetchFn(url, {
-      headers: { "X-API-Key": this.apiKey, Accept: "application/json" },
+      headers: { ...this.options.headers, "X-API-Key": this.apiKey, Accept: "application/json" },
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   }
 
   private async throttle(): Promise<void> {
+    if (this.options.throttle === false) return;
     const cutoff = Date.now() - 60_000;
     this.requestTimestamps = this.requestTimestamps.filter((t) => t > cutoff);
     if (this.requestTimestamps.length >= MAX_REQUESTS_PER_MINUTE) {

@@ -17,6 +17,9 @@ import { EstevaoOAuthProvider, LITURGY_SCOPE } from "./auth/provider.js";
 import { createAuthRouter } from "./auth/router.js";
 import { corsMiddleware } from "./auth/cors.js";
 import type { OAuthStore } from "./auth/store.js";
+import { UsageMeter } from "./access/meter.js";
+import type { AccessContext } from "./access/gate.js";
+import type { HttpClientOptions } from "./client/http.js";
 
 const KEY_FORMAT = /^estevao_[0-9a-f]{48}$/;
 
@@ -79,6 +82,8 @@ export interface AuthRuntime {
   provider: EstevaoOAuthProvider;
   store: OAuthStore;
   config: AuthEnv;
+  /** Present when tiers are on: meters free and Ordo+ accounts. */
+  meter?: UsageMeter;
 }
 
 /**
@@ -114,6 +119,7 @@ export async function createApp(env: HttpEnv): Promise<express.Express> {
           : undefined,
         portalUrl: runtime.config.portalUrl,
         docsUrl: runtime.config.docsUrl,
+        tiers: Boolean(runtime.config.tiers),
         fetchFn: env.upstreamFetch,
       }),
     );
@@ -123,7 +129,7 @@ export async function createApp(env: HttpEnv): Promise<express.Express> {
 
   // One upstream client per key so the per-key rate-limit token bucket is shared.
   const clients = new LRUCache<string, EstevaoApi>({ max: 100 });
-  const apiFor = (key: string, onUnauthorized?: () => void): EstevaoApi => {
+  const apiFor = (key: string, onUnauthorized?: () => void, options?: HttpClientOptions): EstevaoApi => {
     let api = clients.get(key);
     if (!api) {
       const upstream = env.upstreamFetch ?? fetch;
@@ -132,10 +138,17 @@ export async function createApp(env: HttpEnv): Promise<express.Express> {
         if (response.status === 401 && onUnauthorized) onUnauthorized();
         return response;
       };
-      api = new EstevaoApi(new EstevaoHttpClient(env.baseUrl, key, fetchFn));
+      api = new EstevaoApi(new EstevaoHttpClient(env.baseUrl, key, fetchFn, options));
       clients.set(key, api);
     }
     return api;
+  };
+  // The server's own key serves every free and Ordo+ account: each one is metered before
+  // it gets here, so no client-side pacing, and a 401 must never unlink anyone.
+  const trustedServerKey = runtime?.config.tiers?.trustedServerKey;
+  const sharedKeyOptions: HttpClientOptions = {
+    throttle: false,
+    ...(trustedServerKey ? { headers: { "X-Trusted-Server-Key": trustedServerKey } } : {}),
   };
 
   app.get("/healthz", (_req, res) => {
@@ -166,9 +179,12 @@ export async function createApp(env: HttpEnv): Promise<express.Express> {
       language: env.language,
     };
     const server = createEstevaoServer({
-      api: apiFor(resolved.key, resolved.onUnauthorized),
+      api: resolved.sharedKey
+        ? apiFor(resolved.key, undefined, sharedKeyOptions)
+        : apiFor(resolved.key, resolved.onUnauthorized),
       config,
       account: resolved.account,
+      access: resolved.access,
     });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
@@ -228,13 +244,19 @@ export async function createAuthRuntime(env: HttpEnv): Promise<AuthRuntime | und
       env.verifyIdentity ?? createFirebaseIdentityVerifier(config.developerFirebaseProjectId),
     allowClientIdMetadataDocuments: config.allowClientIdMetadataDocuments,
     fetchFn: env.upstreamFetch,
+    tiers: config.tiers ? { serverKey: config.tiers.serverKey, serviceKey: config.tiers.serviceKey } : undefined,
   });
 
-  return { provider, store, config };
+  const meter = config.tiers ? new UsageMeter(store, env.timezone) : undefined;
+  return { provider, store, config, meter };
 }
 
 type ResolvedCredentials = {
   key: string;
+  /** The server's own key, shared by every free and Ordo+ account. */
+  sharedKey?: boolean;
+  /** The account's tier and meter, when tiers are on. */
+  access?: AccessContext;
   onUnauthorized?: () => void;
   /** Only for OAuth sign-ins: the modes with a raw key have no account to save to. */
   account?: AccountPreferences;
@@ -271,9 +293,24 @@ async function resolveCredentials(
     }
     try {
       const account = await runtime.provider.accountForToken(authInfo);
+      const { tier } = account;
+      const meter = runtime.meter;
+      const access: AccessContext | undefined = tier
+        ? {
+            tier,
+            consume: () =>
+              meter && (tier === "free" || tier === "ordo_plus")
+                ? meter.consume(account.identityId, tier)
+                : Promise.resolve({ ok: true as const }),
+          }
+        : undefined;
       return {
         key: account.key,
-        onUnauthorized: () => void runtime.provider.invalidateIdentityKey(authInfo),
+        sharedKey: account.sharedKey,
+        access,
+        onUnauthorized: account.sharedKey
+          ? undefined
+          : () => void runtime.provider.invalidateIdentityKey(authInfo),
         account: {
           prayerBook: account.prayerBook,
           savePrayerBook: (code) => runtime.provider.saveAccountPrayerBook(account.identityId, code),

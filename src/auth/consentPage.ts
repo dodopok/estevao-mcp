@@ -17,8 +17,14 @@ export function renderConsentPage(options: {
   context: ConsentContext;
   firebase: FirebaseWebConfig;
   portalUrl: string;
+  /** Free, Ordo+ and plan tiers are on: any account can connect. */
+  tiers?: boolean;
 }): string {
-  const { requestId, context, firebase, portalUrl } = options;
+  const { requestId, context, firebase, portalUrl, tiers = false } = options;
+  const signInHint = tiers
+    ? "Entre com Google ou e-mail. Qualquer conta conecta no plano grátis; se você assina o Ordo+, " +
+      "use o mesmo e-mail da assinatura para ter tudo liberado."
+    : "Entre com a mesma conta do portal de desenvolvedores.";
   const config = JSON.stringify({
     apiKey: firebase.apiKey,
     authDomain: firebase.authDomain,
@@ -33,7 +39,7 @@ export function renderConsentPage(options: {
       <h1>Conectar <strong>${escapeHtml(context.clientName)}</strong></h1>
       <p class="lede">
         ${escapeHtml(context.clientName)} quer acessar o calendário litúrgico, o lecionário e o
-        Ofício Diário em seu nome. Entre com a mesma conta do portal de desenvolvedores.
+        Ofício Diário em seu nome. ${escapeHtml(signInHint)}
       </p>
 
       <ul class="scopes">
@@ -60,6 +66,15 @@ export function renderConsentPage(options: {
         <p class="signed-in">Conectado como <strong id="who"></strong>.</p>
         <button id="allow" class="primary" type="button">Permitir acesso</button>
         <button id="deny" class="ghost" type="button">Cancelar</button>
+      </section>
+
+      <section id="free-notice" hidden>
+        <p class="lede">
+          Você está conectando no plano grátis. Com o Ordo+, o assistente monta o ofício completo no
+          seu livro de oração.
+        </p>
+        <p class="signed-in">Assine o Ordo+ no app Ordo, com este mesmo e-mail, e ele é liberado aqui.</p>
+        <button id="continue" class="primary" type="button">Continuar</button>
       </section>
 
       <p class="foot">
@@ -212,7 +227,17 @@ export function renderConsentPage(options: {
           });
           const body = await response.json();
           if (!response.ok) throw new Error(body.message || "Não foi possível concluir a conexão.");
-          report("approved");
+          report("approved", { tier: body.tier || "none" });
+          if (body.tier === "free") {
+            // Said once, at the moment of connecting; the tools say it again only when asked for more.
+            el("approve").hidden = true;
+            el("free-notice").hidden = false;
+            // The authorization code is short-lived, so the notice does not wait for a click.
+            const go = () => window.location.assign(body.redirect_to);
+            el("continue").addEventListener("click", go);
+            setTimeout(go, 6000);
+            return;
+          }
           window.location.assign(body.redirect_to);
         } catch (err) {
           el("allow").disabled = false;

@@ -3,6 +3,7 @@ import type { Config } from "./config.js";
 import { cached, TTL_METADATA } from "./cache/lru.js";
 import { normalizePrayerBooks } from "./normalize/prayerBooks.js";
 import type { PrayerBook } from "./normalize/types.js";
+import type { AccessContext } from "./access/gate.js";
 
 /**
  * The signed-in user's saved settings. Present only when the request comes from an
@@ -19,6 +20,8 @@ export interface ServerContext {
   api: EstevaoApi;
   config: Config;
   account?: AccountPreferences;
+  /** The signed-in account's tier and meter. Absent for raw API-key requests. */
+  access?: AccessContext;
 }
 
 /**

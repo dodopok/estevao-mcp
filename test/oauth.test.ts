@@ -14,14 +14,19 @@ import prayerBooks from "./fixtures/prayer-books.json" with { type: "json" };
 
 const API_BASE = "https://api.test";
 const MINTED_KEY = `estevao_${"b".repeat(48)}`;
+const SERVICE_KEY = `estevao_${"c".repeat(48)}`;
+const TIERS = { serverKey: "mcp-server-secret", serviceKey: SERVICE_KEY, trustedServerKey: "trusted-secret" };
 const CLIENT_REDIRECT = "http://127.0.0.1:59999/callback";
 const ENCRYPTION_KEY = "a".repeat(64);
 
 interface Upstream {
   fetch: typeof fetch;
-  calls: Array<{ url: string; apiKey?: string; authorization?: string }>;
+  calls: Array<{ url: string; apiKey?: string; authorization?: string; trustedServer?: string }>;
   keyCreations: number;
   keyLimitReached: boolean;
+  /** What POST /api/v1/mcp/access answers; undefined makes it fail. */
+  tier?: string;
+  tierLookups: Array<{ serverKey?: string; body: Record<string, unknown> }>;
 }
 
 /** Stubs the two Estevão API surfaces the OAuth flow touches, and records every call. */
@@ -30,6 +35,8 @@ function upstream(): Upstream {
     calls: [],
     keyCreations: 0,
     keyLimitReached: false,
+    tier: "free",
+    tierLookups: [],
     fetch: async (input, init) => {
       const request = input instanceof Request ? input : new Request(String(input), init);
       const url = new URL(request.url);
@@ -37,7 +44,17 @@ function upstream(): Upstream {
         url: url.pathname,
         apiKey: request.headers.get("X-API-Key") ?? undefined,
         authorization: request.headers.get("Authorization") ?? undefined,
+        trustedServer: request.headers.get("X-Trusted-Server-Key") ?? undefined,
       });
+
+      if (url.pathname === "/api/v1/mcp/access" && request.method === "POST") {
+        state.tierLookups.push({
+          serverKey: request.headers.get("X-Mcp-Server-Key") ?? undefined,
+          body: (await request.json()) as Record<string, unknown>,
+        });
+        if (!state.tier) return Response.json({ error: "down" }, { status: 503 });
+        return Response.json({ tier: state.tier, plan_code: null });
+      }
 
       if (url.pathname === "/api/v1/developers/api_keys" && request.method === "POST") {
         if (state.keyLimitReached) {
@@ -103,8 +120,8 @@ interface Harness {
   store: MemoryOAuthStore;
 }
 
-async function start(overrides: Partial<HttpEnv> = {}): Promise<Harness> {
-  const port = await reservePort();
+async function start(overrides: Partial<HttpEnv> = {}, reservedPort?: number): Promise<Harness> {
+  const port = reservedPort ?? (await reservePort());
   const up = upstream();
   const store = new MemoryOAuthStore();
   const env: HttpEnv = {
@@ -784,5 +801,180 @@ describe("diagnostics", () => {
       store: new MemoryOAuthStore(),
     });
     expect(app.get("trust proxy")).toBe(1);
+  });
+});
+
+describe("tiers", () => {
+  async function startWithTiers(tier: string | undefined) {
+    const port = await reservePort();
+    const harness = await start({ auth: { ...authEnv(port), tiers: TIERS } }, port);
+    harness.up.tier = tier;
+    return harness;
+  }
+
+  async function connectWithTokens(origin: string): Promise<{ client: Client; refresh: string; clientId: string }> {
+    const clientId = await registerClient(origin);
+    const { verifier, challenge } = pkce();
+    const { code } = await grantCode(origin, clientId, challenge);
+    const tokens = (await (await exchangeCode(origin, clientId, code, verifier)).json()) as {
+      access_token: string;
+      refresh_token: string;
+    };
+    const transport = new StreamableHTTPClientTransport(new URL(`${origin}/mcp`), {
+      requestInit: { headers: { Authorization: `Bearer ${tokens.access_token}` } },
+    });
+    const client = new Client({ name: "tier-test", version: "0.0.0" });
+    await client.connect(transport);
+    return { client, refresh: tokens.refresh_token, clientId };
+  }
+
+  const text = (result: Awaited<ReturnType<Client["callTool"]>>) =>
+    (result.content as Array<{ type: string; text?: string }>)[0].text!;
+
+  it("connects an account without a plan on the free tier, without minting a key", async () => {
+    const { origin, server, up } = await startWithTiers("free");
+    try {
+      const { client } = await connectWithTokens(origin);
+      expect(up.keyCreations).toBe(0);
+      expect(up.tierLookups[0].serverKey).toBe("mcp-server-secret");
+      expect(up.tierLookups[0].body).toMatchObject({ provider_uid: "firebase-uid-1", email_verified: false });
+
+      const day = JSON.parse(text(await client.callTool({ name: "get_liturgical_day", arguments: { date: "2026-07-14" } })));
+      expect(day.season).toBe("Tempo Comum");
+      // No liturgical text on the free tier, and the model is told where it went.
+      expect(day.collects).toBeUndefined();
+      expect(day.liturgicalText).toContain("Ordo+");
+
+      const calendarCalls = up.calls.filter((call) => call.url.startsWith("/api/v1/calendar"));
+      for (const call of calendarCalls) {
+        expect(call.apiKey).toBe(SERVICE_KEY);
+        expect(call.trustedServer).toBe("trusted-secret");
+      }
+      await client.close();
+    } finally {
+      server.close();
+    }
+  });
+
+  it("keeps the full Daily Office for Ordo+", async () => {
+    const { origin, server, up } = await startWithTiers("free");
+    try {
+      const { client } = await connectWithTokens(origin);
+      const before = up.calls.length;
+      const office = await client.callTool({ name: "get_daily_office", arguments: { office: "morning" } });
+      expect(text(office)).toContain("O ofício completo faz parte do Ordo+.");
+      // Refused before reaching the API.
+      expect(up.calls.slice(before).some((call) => call.url.includes("daily_office"))).toBe(false);
+      await client.close();
+    } finally {
+      server.close();
+    }
+  });
+
+  it("stops a free account at 50 calls a day with the limit message", async () => {
+    const { origin, server, store } = await startWithTiers("free");
+    try {
+      const { client } = await connectWithTokens(origin);
+      const identity = await store.findIdentityByProviderUid("firebase-uid-1");
+      // Spend the day's allowance directly, so the test does not hit the per-minute window.
+      const day = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "America/Sao_Paulo",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(Date.now());
+      for (let i = 0; i < 50; i += 1) await store.incrementUsage(identity!.id, day);
+
+      const result = await client.callTool({ name: "list_prayer_books", arguments: {} });
+      expect(result.isError).toBe(true);
+      expect(text(result)).toContain("Você usou as 50 consultas grátis de hoje.");
+      await client.close();
+    } finally {
+      server.close();
+    }
+  });
+
+  it("gives an Ordo+ account every tool and the liturgical text", async () => {
+    const { origin, server } = await startWithTiers("ordo_plus");
+    try {
+      const { client } = await connectWithTokens(origin);
+      const day = JSON.parse(text(await client.callTool({ name: "get_liturgical_day", arguments: { date: "2026-07-14" } })));
+      expect(day.collects).toBeDefined();
+      await client.close();
+    } finally {
+      server.close();
+    }
+  });
+
+  it("keeps a plan account on its own key", async () => {
+    const { origin, server, up } = await startWithTiers("plan");
+    try {
+      const { client } = await connectWithTokens(origin);
+      expect(up.keyCreations).toBe(1);
+      await client.callTool({ name: "get_liturgical_day", arguments: { date: "2026-07-14" } });
+      const calendarCalls = up.calls.filter((call) => call.url.startsWith("/api/v1/calendar"));
+      for (const call of calendarCalls) {
+        expect(call.apiKey).toBe(MINTED_KEY);
+        expect(call.trustedServer).toBeUndefined();
+      }
+      await client.close();
+    } finally {
+      server.close();
+    }
+  });
+
+  it("checks the tier again on every refresh", async () => {
+    const { origin, server, up, store } = await startWithTiers("free");
+    try {
+      const { client, refresh, clientId } = await connectWithTokens(origin);
+      await client.close();
+      up.tier = "ordo_plus";
+      const response = await fetch(`${origin}/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh, client_id: clientId }),
+      });
+      expect(response.status).toBe(200);
+      expect((await store.findIdentityByProviderUid("firebase-uid-1"))?.tier).toBe("ordo_plus");
+    } finally {
+      server.close();
+    }
+  });
+
+  it("keeps the last tier when the API cannot answer at refresh", async () => {
+    const { origin, server, up, store } = await startWithTiers("free");
+    try {
+      const { client, refresh, clientId } = await connectWithTokens(origin);
+      await client.close();
+      up.tier = undefined;
+      const response = await fetch(`${origin}/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refresh, client_id: clientId }),
+      });
+      expect(response.status).toBe(200);
+      expect((await store.findIdentityByProviderUid("firebase-uid-1"))?.tier).toBe("free");
+    } finally {
+      server.close();
+    }
+  });
+
+  it("does not connect anyone when the tier cannot be checked", async () => {
+    const { origin, server } = await startWithTiers(undefined);
+    try {
+      const clientId = await registerClient(origin);
+      const { challenge } = pkce();
+      const authorizeResponse = await authorize(origin, clientId, challenge);
+      const requestId = new URL(authorizeResponse.headers.get("location")!).searchParams.get("request")!;
+      const approval = await fetch(`${origin}/oauth/approve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ request: requestId, id_token: "valid-id-token" }),
+      });
+      expect(approval.status).toBe(500);
+      expect(((await approval.json()) as { message: string }).message).toContain("verificar o seu plano");
+    } finally {
+      server.close();
+    }
   });
 });

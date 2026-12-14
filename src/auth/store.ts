@@ -1,10 +1,16 @@
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
+import type { Tier } from "../access/tiers.js";
 
 export interface Identity {
   id: string;
   providerUid: string;
   email?: string;
+  /** Whether the sign-in vouched for the e-mail; only a verified one can unlock Ordo+. */
+  emailVerified?: boolean;
   name?: string;
+  /** MCP tier from the last check. Undefined for accounts connected before tiers existed. */
+  tier?: Tier;
+  tierCheckedAt?: Date;
   /** Estevão API key, encrypted at rest. Undefined until the first grant. */
   apiKeyCiphertext?: string;
   apiKeyId?: string;
@@ -79,6 +85,11 @@ export interface OAuthStore {
   ): Promise<void>;
   /** Saves (or, with undefined, removes) the user's prayer book. */
   saveIdentityPrayerBook(id: string, prayerBook: string | undefined): Promise<void>;
+  /** Records the tier the Estevão API gave the account, and when. */
+  saveIdentityTier(id: string, tier: Tier): Promise<void>;
+
+  /** Adds one call to the account's count for the day (YYYY-MM-DD) and returns the new count. */
+  incrementUsage(identityId: string, day: string): Promise<number>;
 
   purgeExpired(): Promise<void>;
 }
@@ -104,6 +115,16 @@ create table if not exists oauth_identities (
 );
 
 alter table oauth_identities add column if not exists prayer_book text;
+alter table oauth_identities add column if not exists email_verified boolean;
+alter table oauth_identities add column if not exists tier text;
+alter table oauth_identities add column if not exists tier_checked_at timestamptz;
+
+create table if not exists mcp_usage (
+  identity_id text not null references oauth_identities(id) on delete cascade,
+  day date not null,
+  calls integer not null default 0,
+  primary key (identity_id, day)
+);
 
 create table if not exists oauth_pending_authorizations (
   id text primary key,

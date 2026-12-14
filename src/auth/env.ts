@@ -17,6 +17,39 @@ export interface AuthEnv {
   portalUrl: string;
   docsUrl?: string;
   allowClientIdMetadataDocuments: boolean;
+  /** Free, Ordo+ and plan tiers. Unset: every account needs an API plan, as before. */
+  tiers?: TiersEnv;
+}
+
+export interface TiersEnv {
+  /** MCP_SERVER_KEY: the secret the Estevão API expects on POST /api/v1/mcp/access. */
+  serverKey: string;
+  /** ESTEVAO_MCP_SERVICE_KEY: this server's own API key, for free and Ordo+ accounts. */
+  serviceKey: string;
+  /**
+   * ESTEVAO_TRUSTED_SERVER_KEY: sent with the service key so the API meters it by the
+   * trusted-server budget instead of one key's daily limit. Without it, every free and
+   * Ordo+ account shares a single key's limits.
+   */
+  trustedServerKey?: string;
+}
+
+const SERVICE_KEY_FORMAT = /^estevao_[0-9a-f]{48}$/;
+
+/** Tiers need both secrets; one without the other is a configuration mistake. */
+export function loadTiersEnv(env: NodeJS.ProcessEnv): TiersEnv | undefined {
+  const serverKey = env.MCP_SERVER_KEY?.trim();
+  const serviceKey = env.ESTEVAO_MCP_SERVICE_KEY?.trim();
+  if (!serverKey && !serviceKey) return undefined;
+  if (!serverKey || !serviceKey) {
+    throw new Error(
+      "Tiers are partially configured: set both MCP_SERVER_KEY and ESTEVAO_MCP_SERVICE_KEY, or neither.",
+    );
+  }
+  if (!SERVICE_KEY_FORMAT.test(serviceKey)) {
+    throw new Error("ESTEVAO_MCP_SERVICE_KEY has an unexpected format.");
+  }
+  return { serverKey, serviceKey, trustedServerKey: env.ESTEVAO_TRUSTED_SERVER_KEY?.trim() || undefined };
 }
 
 const REQUIRED = [
@@ -73,6 +106,7 @@ export function loadAuthEnv(env: NodeJS.ProcessEnv = process.env): AuthEnv | und
     ),
     docsUrl: env.ESTEVAO_DOCS_URL?.trim() || undefined,
     allowClientIdMetadataDocuments: parseBoolean(env.MCP_ALLOW_CLIENT_ID_METADATA_DOCUMENTS) ?? true,
+    tiers: loadTiersEnv(env),
   };
 }
 

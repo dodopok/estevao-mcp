@@ -1,5 +1,6 @@
 import type { OAuthClientInformationFull } from "@modelcontextprotocol/sdk/shared/auth.js";
 import { randomId } from "./crypto.js";
+import type { Tier } from "../access/tiers.js";
 import type {
   AuthorizationCode,
   Identity,
@@ -18,6 +19,7 @@ export class MemoryOAuthStore implements OAuthStore {
   private codes = new Map<string, AuthorizationCode & { consumed: boolean }>();
   private tokens = new Map<string, StoredToken & { revoked: boolean }>();
   private identities = new Map<string, Identity>();
+  private usage = new Map<string, number>();
 
   async init(): Promise<void> {}
   async close(): Promise<void> {}
@@ -119,6 +121,20 @@ export class MemoryOAuthStore implements OAuthStore {
   async saveIdentityPrayerBook(id: string, prayerBook: string | undefined): Promise<void> {
     const identity = this.identities.get(id);
     if (identity) identity.prayerBook = prayerBook;
+  }
+
+  async saveIdentityTier(id: string, tier: Tier): Promise<void> {
+    const identity = this.identities.get(id);
+    if (!identity) return;
+    identity.tier = tier;
+    identity.tierCheckedAt = new Date();
+  }
+
+  async incrementUsage(identityId: string, day: string): Promise<number> {
+    const key = `${identityId}:${day}`;
+    const count = (this.usage.get(key) ?? 0) + 1;
+    this.usage.set(key, count);
+    return count;
   }
 
   async purgeExpired(): Promise<void> {

@@ -7,6 +7,8 @@ const FIREBASE_JWKS_URL =
 export interface VerifiedIdentity {
   providerUid: string;
   email?: string;
+  /** Firebase's email_verified claim: true for Google sign-ins and confirmed addresses. */
+  emailVerified?: boolean;
   name?: string;
 }
 
@@ -44,6 +46,7 @@ export function createFirebaseIdentityVerifier(projectId: string): IdentityVerif
     return {
       providerUid,
       email: typeof payload.email === "string" ? payload.email : undefined,
+      emailVerified: payload.email_verified === true,
       name: typeof payload.name === "string" ? payload.name : undefined,
     };
   };
