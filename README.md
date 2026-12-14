@@ -177,8 +177,8 @@ Free and Ordo+ accounts are metered here, per account, and do not take a key slo
 | `ESTEVAO_MCP_SERVICE_KEY` | for tiers | This server's own API key, used for free and Ordo+ accounts |
 | `ESTEVAO_TRUSTED_SERVER_KEY` | recommended | The API's `TRUSTED_SERVER_KEY`. Without it, every free and Ordo+ account shares one key's limits |
 
-Set both of the first two or neither; one without the other stops the server at boot. With
-neither, every account still needs an API plan, as before.
+Tiers turn on only when both of the first two are set. With one or neither, every account
+still needs an API plan, as before, and the log says which variable is missing.
 
 #### Same-origin sign-in (required on mobile and Safari)
 

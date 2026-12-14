@@ -96,8 +96,9 @@ describe("tier configuration", () => {
     expect(loadTiersEnv({})).toBeUndefined();
   });
 
-  it("refuses half a configuration", () => {
-    expect(() => loadTiersEnv({ MCP_SERVER_KEY: "secret" })).toThrow(/partially configured/);
+  it("stays off with half a configuration, instead of stopping the server", () => {
+    expect(loadTiersEnv({ MCP_SERVER_KEY: "secret" })).toBeUndefined();
+    expect(loadTiersEnv({ ESTEVAO_MCP_SERVICE_KEY: `estevao_${"d".repeat(48)}` })).toBeUndefined();
   });
 
   it("reads both secrets and the optional trusted-server key", () => {

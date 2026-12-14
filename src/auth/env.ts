@@ -36,15 +36,20 @@ export interface TiersEnv {
 
 const SERVICE_KEY_FORMAT = /^estevao_[0-9a-f]{48}$/;
 
-/** Tiers need both secrets; one without the other is a configuration mistake. */
+/**
+ * Tiers need both secrets. With only one, the server keeps running as before tiers
+ * existed and says so in the log: the two are set at different times (one comes from
+ * the API, the other is a key created in the admin), and a missing one must not take
+ * the hosted server down.
+ */
 export function loadTiersEnv(env: NodeJS.ProcessEnv): TiersEnv | undefined {
   const serverKey = env.MCP_SERVER_KEY?.trim();
   const serviceKey = env.ESTEVAO_MCP_SERVICE_KEY?.trim();
   if (!serverKey && !serviceKey) return undefined;
   if (!serverKey || !serviceKey) {
-    throw new Error(
-      "Tiers are partially configured: set both MCP_SERVER_KEY and ESTEVAO_MCP_SERVICE_KEY, or neither.",
-    );
+    const missing = serverKey ? "ESTEVAO_MCP_SERVICE_KEY" : "MCP_SERVER_KEY";
+    console.error(`[tier] tiers are off: ${missing} is not set, so every account still needs an API plan.`);
+    return undefined;
   }
   if (!SERVICE_KEY_FORMAT.test(serviceKey)) {
     throw new Error("ESTEVAO_MCP_SERVICE_KEY has an unexpected format.");
